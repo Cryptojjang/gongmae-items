@@ -13,12 +13,12 @@ const limit = new Date(Date.now() + 9 * 3600e3 + 35 * 86400e3).toISOString().sli
 
 async function call(q, page) {
   const u = `${URL0}?serviceKey=${encodeURIComponent(KEY)}&pageNo=${page}&numOfRows=${ROWS}&resultType=json&prptDivCd=${encodeURIComponent(PRPT)}&${q}`;
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 6; i++) {
     try {
-      const t = await (await fetch(u)).text(); const j = JSON.parse(t);
+      const t = await (await fetch(u, { signal: AbortSignal.timeout(30000) })).text(); const j = JSON.parse(t);
       if (!j.body) throw new Error(t.slice(0, 150));
       const it = j.body.items?.item; return { total: +j.body.totalCount || 0, items: it ? [].concat(it) : [] };
-    } catch (e) { console.log('retry', q, page, e.message.slice(0, 100)); await sleep(2500 * (i + 1)); }
+    } catch (e) { console.log('retry', q, page, e.message.slice(0, 100)); await sleep([5, 10, 20, 30, 45, 0][i] * 1000); }
   }
   throw new Error('call failed');
 }
@@ -36,6 +36,23 @@ function slim(x) {
     pv: x.pvctTrgtYn === 'Y' ? 1 : 0, al: x.alcYn === 'Y' ? 1 : 0
   };
 }
+
+// 공공데이터포털 API가 GitHub 서버에서 잠깐 안 열릴 때가 있다(fetch failed).
+// 이전 자료가 36시간 안에 갱신됐으면 경고만 남기고 정상 종료해 실패 메일을 막는다.
+function staleGuard(err) {
+  let ageH = Infinity;
+  try {
+    const prev = JSON.parse(fs.readFileSync('data/items.json', 'utf8'));
+    const t = new Date(String(prev.updatedAtKST).replace(' ', 'T') + ':00+09:00');
+    if (!isNaN(t)) ageH = (Date.now() - t.getTime()) / 3600e3;
+  } catch {}
+  if (ageH < 36) {
+    console.log(`::warning::이번 수집 실패(${err.message}). 기존 자료(${ageH.toFixed(1)}시간 전 갱신)를 유지합니다.`);
+    process.exit(0);
+  }
+  console.error(err); process.exit(1);
+}
+
 (async () => {
   fs.mkdirSync('data', { recursive: true });
   const prev = fs.existsSync('data/items.json') ? JSON.parse(fs.readFileSync('data/items.json', 'utf8')) : { items: [] };
@@ -60,4 +77,4 @@ function slim(x) {
   const items = [...store.values()].map(b => (b.seen = seen[b.id] || t0, b)).sort((a, b) => a.be < b.be ? -1 : 1);
   fs.writeFileSync('data/items.json', JSON.stringify({ updatedAtKST: kst().toISOString().slice(0, 16).replace('T', ' '), source: '한국자산관리공사 온비드 부동산 물건목록(공공데이터포털)', total: items.length, items }));
   console.log(`호출 ${calls}회, 받은 물건 ${got}건, 35일 안에 입찰 마감인 물건 ${items.length}건 저장`);
-})();
+})().catch(staleGuard);
